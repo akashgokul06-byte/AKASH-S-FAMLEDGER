@@ -30,14 +30,19 @@ button{cursor:pointer;font-weight:700}:focus-visible{outline:2px solid #10B981}b
 .quick{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:14px}.quick button{background:var(--navy2);color:#fff;font-size:12px;padding:11px 2px}
 .quick .hl{background:var(--em)}
 .chips{display:flex;gap:6px;margin:8px 0}.chips .on{background:var(--navy);color:#fff}
-#q,dialog input,dialog select{width:100%}
-dialog{width:min(440px,94vw);border:1px solid var(--line);border-radius:18px;padding:18px}dialog::backdrop{background:#0B1F3A99}
+#q,dialog input,dialog select,dialog textarea{width:100%}
+textarea{font:inherit;border-radius:10px;border:1px solid var(--line);padding:9px 11px;min-height:70px}
+.manage{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}.acts{display:flex;gap:6px;justify-content:flex-end;margin-top:6px}.acts button{font-size:12px;padding:5px 10px}.del{color:#DC2626}
+fieldset{border:1px solid var(--line);border-radius:12px;padding:8px 10px;margin-top:10px}legend{color:var(--mute);padding:0 4px}fieldset select,fieldset input{margin-top:6px}
+.add{display:flex;gap:6px}.add[hidden]{display:none}dialog img{max-width:100%;border-radius:12px;margin-top:8px}
+dialog{margin:auto;width:min(440px,94vw);border:1px solid var(--line);border-radius:18px;padding:18px}dialog::backdrop{background:#0B1F3A99}
 label{display:block;margin-top:10px;color:var(--mute)}.actions{display:flex;gap:8px;margin-top:16px}.actions button{flex:1}
 #msg{position:fixed;left:14px;right:14px;bottom:18px;background:var(--navy);color:#fff;padding:12px;border-radius:12px;display:none;z-index:9}
 </style></head><body><main>
 <header><h1>Akash Fam<span>Ledger</span></h1><em id="mode" class="pill"></em><button id="gear" aria-label="Settings">⚙</button></header>
 <section class="hero"><div>Total held funds<b id="held"></b></div><div>Net I owe<b id="net"></b></div></section>
 <nav class="quick"><button data-f="BORROW">Borrow</button><button data-f="HOLD" class="hl">Hold &amp; Split</button><button data-f="THIRD_PARTY">3rd Party</button><button data-f="TRANSFER">Transfer</button></nav>
+<h2>Manage</h2><div class="manage"><button data-m="Bank">🏦 Bank</button><button data-m="Demat">↗ Demat</button><button data-m="Cash">₹ Cash</button><button data-m="Gold">🪙 Gold</button><button data-m="Expense">🧾 Expense</button><button data-m="People">👤 Members</button></div>
 <h2>Who owes whom</h2><div id="owes"></div>
 <h2>Where funds are parked</h2><div id="parked" class="grid"></div>
 <h2>Recent activity and ledger</h2><input id="q" type="search" placeholder="Search name, purpose or account" aria-label="Search">
@@ -47,6 +52,7 @@ label{display:block;margin-top:10px;color:var(--mute)}.actions{display:flex;gap:
 <script>
 /* ---- Ledger rules (identical in Code.gs and index.html) ---- */
 const ME='Me';
+const CATS=['Bank','Demat','Cash','Gold','Expense'];
 const r2=n=>Math.round(Number(n)*100)/100;
 function calc(d){
   const bal={},pair={};
@@ -64,45 +70,105 @@ function calc(d){
 }
 function apply(d,action,p,uid){
   const need=(c,m)=>{if(!c)throw new Error(m)};
-  const text=v=>String(v||'').trim().slice(0,100).replace(/^[=+\-@]/,"'$&");
-  if(action==='addParty'){
-    const n=text(p.name);
-    need(n&&n.indexOf('|')<0,'Enter a valid name');
-    need(!d.parties.some(x=>x.name.toLowerCase()===n.toLowerCase()),'That person already exists');
-    d.parties.push({name:n,relation:text(p.relation)});return;
-  }
-  if(action==='addAccount'){
-    const n=text(p.name),open=r2(p.open||0);
-    need(n,'Enter an account name');
-    need(!d.accounts.some(x=>x.name.toLowerCase()===n.toLowerCase()),'That account already exists');
-    need(['Cash','Bank','Demat','Gold','Expense'].indexOf(p.category)>=0&&open>=0,'Check category and opening balance');
-    d.accounts.push({name:n,category:p.category,open:open});return;
-  }
-  const date=/^\d{4}-\d\d-\d\d$/.test(p.date)?p.date:new Date().toISOString().slice(0,10);
+  const text=(v,max)=>String(v||'').trim().slice(0,max||100);
+  const same=(a,b)=>String(a).toLowerCase()===String(b).toLowerCase();
   const person=n=>{need(d.parties.some(x=>x.name===n),'Choose a person');return n};
   const account=n=>{need(d.accounts.some(x=>x.name===n),'Choose an account');return n};
   const amount=v=>{const a=r2(v);need(a>0&&isFinite(a),'Amount must be more than 0');return a};
-  const spend=(n,a)=>{account(n);need(calc(d).balances[n]>=a,n+' does not have enough balance')};
-  const add=o=>d.tx.push(Object.assign({TxID:uid(),Timestamp:new Date().toISOString(),Date:date,Type:'',Borrower:'',Lender:'',
-    FromAccount:'',ToAccount:'',Amount:0,RemainingAmount:0,LinkedTxID:'',Purpose:text(p.purpose),Status:'Unpaid'},o));
+  const before=calc(d).balances;
+  // no change may push an account below zero
+  const checkBalances=()=>{const now=calc(d).balances;Object.keys(now).forEach(n=>need(now[n]>=0||now[n]>=before[n],n+' does not have enough balance'))};
+  const date=v=>/^\d{4}-\d\d-\d\d$/.test(v)?v:new Date().toISOString().slice(0,10);
+
+  if(action==='addParty'||action==='editParty'){
+    const n=text(p.name),old=action==='editParty'?d.parties.find(x=>x.name===p.old):null;
+    need(n&&n.indexOf('|')<0,'Enter a valid name');
+    need(action==='addParty'||old,'Person not found');
+    need(!d.parties.some(x=>x!==old&&same(x.name,n)),'That person already exists');
+    if(!old){d.parties.push({name:n,relation:text(p.relation),active:true});return}
+    need(old.name!==ME||n===ME,'"Me" cannot be renamed');
+    d.tx.forEach(t=>{if(t.Borrower===old.name)t.Borrower=n;if(t.Lender===old.name)t.Lender=n});
+    d.accounts.forEach(a=>{if(a.owner===old.name)a.owner=n});
+    old.name=n;old.relation=text(p.relation);return;
+  }
+  if(action==='deleteParty'){
+    need(p.name!==ME,'"Me" cannot be deleted');
+    need(!d.tx.some(t=>t.Borrower===p.name||t.Lender===p.name),p.name+' has ledger entries. Delete those first');
+    need(!d.accounts.some(a=>a.owner===p.name),p.name+' has accounts. Delete or move those first');
+    d.parties=d.parties.filter(x=>x.name!==p.name);return;
+  }
+  if(action==='addAccount'||action==='editAccount'){
+    const old=action==='editAccount'?d.accounts.find(x=>x.name===p.old):null;
+    need(action==='addAccount'||old,'Account not found');
+    const short=text(p.name,60),owner=p.owner?person(p.owner):'',open=r2(p.open||0);
+    need(short,'Enter an account name');
+    need(CATS.indexOf(p.category)>=0&&open>=0,'Check category and opening balance');
+    need(owner||(p.category!=='Bank'&&p.category!=='Demat'),'Choose whose account this is');
+    const n=owner?short+' ('+owner+')':short;
+    need(!d.accounts.some(x=>x!==old&&same(x.name,n)),'That account already exists');
+    if(!old){d.accounts.push({name:n,category:p.category,open:open,active:true,owner:owner});return}
+    d.tx.forEach(t=>{if(t.FromAccount===old.name)t.FromAccount=n;if(t.ToAccount===old.name)t.ToAccount=n});
+    const prior=before[old.name];delete before[old.name];before[n]=prior;
+    Object.assign(old,{name:n,category:p.category,open:open,owner:owner});
+    checkBalances();return;
+  }
+  if(action==='deleteAccount'){
+    need(!d.tx.some(t=>t.FromAccount===p.name||t.ToAccount===p.name),'This account has ledger entries. Delete those first');
+    d.accounts=d.accounts.filter(x=>x.name!==p.name);return;
+  }
+  if(action==='deleteTransaction'){
+    const t=d.tx.find(x=>x.TxID===p.txId);
+    need(t,'Entry not found');
+    need(!d.tx.some(x=>x.LinkedTxID===t.TxID),'Delete its payback entries first');
+    const parent=d.tx.find(x=>x.TxID===t.LinkedTxID);
+    if(parent){
+      parent.RemainingAmount=r2(Number(parent.RemainingAmount)+Number(t.Amount));
+      parent.Status=parent.RemainingAmount<Number(parent.Amount)?'Partial':'Unpaid';
+    }
+    d.tx=d.tx.filter(x=>x!==t);checkBalances();return;
+  }
+  if(action==='editTransaction'){
+    const t=d.tx.find(x=>x.TxID===p.txId);
+    need(t,'Entry not found');
+    const a=amount(p.amount),diff=r2(a-Number(t.Amount));
+    const parent=d.tx.find(x=>x.TxID===t.LinkedTxID);
+    if(parent){
+      const left=r2(Number(parent.RemainingAmount)-diff);
+      need(left>=0,'Payback is more than the amount owed');
+      parent.RemainingAmount=left;
+      parent.Status=left===0?'Paid':left<Number(parent.Amount)?'Partial':'Unpaid';
+    }else if(t.Borrower){
+      const paid=r2(Number(t.Amount)-Number(t.RemainingAmount));
+      need(a>=paid,'Amount cannot be less than what is already paid back');
+      t.RemainingAmount=r2(a-paid);
+      t.Status=t.RemainingAmount===0?'Paid':paid>0?'Partial':'Unpaid';
+    }
+    t.Amount=a;t.Date=date(p.date);t.Purpose=text(p.purpose);t.Description=text(p.description,2000);
+    if(p.image!==undefined)t.Image=p.image;
+    checkBalances();return;
+  }
+  const add=o=>d.tx.push(Object.assign({TxID:uid(),Timestamp:new Date().toISOString(),Date:date(p.date),Type:'',Borrower:'',Lender:'',
+    FromAccount:'',ToAccount:'',Amount:0,RemainingAmount:0,LinkedTxID:'',Purpose:text(p.purpose),Status:'Unpaid',
+    Description:text(p.description,2000),Image:p.image||''},o));
   if(action==='recordPayback'){
     const t=d.tx.find(x=>x.TxID===p.txId);
     need(t&&Number(t.RemainingAmount)>0,'This entry is already settled');
     const a=amount(p.amount);
     need(a<=Number(t.RemainingAmount),'Payback is more than the remaining balance');
     const o={Type:'PAYBACK',Borrower:t.Borrower,Lender:t.Lender,Amount:a,LinkedTxID:t.TxID,Status:'Done'};
-    if(t.Borrower===ME){spend(p.account,a);o.FromAccount=p.account}
+    if(t.Borrower===ME)o.FromAccount=account(p.account);
     else if(t.Lender===ME)o.ToAccount=account(p.account);
     add(o);
     t.RemainingAmount=r2(t.RemainingAmount-a);
-    t.Status=t.RemainingAmount>0?'Partial':'Paid';return;
+    t.Status=t.RemainingAmount>0?'Partial':'Paid';
+    checkBalances();return;
   }
   need(action==='addTransaction','Unknown action');
   if(p.type==='TRANSFER'){
     const a=amount(p.amount);
     need(p.from!==p.to,'Choose two different accounts');
-    spend(p.from,a);
-    add({Type:'TRANSFER',FromAccount:p.from,ToAccount:account(p.to),Amount:a,Status:'Done'});return;
+    add({Type:'TRANSFER',FromAccount:account(p.from),ToAccount:account(p.to),Amount:a,Status:'Done'});
+    checkBalances();return;
   }
   const b=person(p.borrower),l=person(p.lender);
   need(b!==l,'Borrower and lender must be different');
@@ -113,14 +179,14 @@ function apply(d,action,p,uid){
   }else if(p.type==='BORROW'){
     need(b===ME||l===ME,'One side must be Me');
     const a=amount(p.amount);
-    if(b===ME)debt(a,{ToAccount:account(p.account)});
-    else{spend(p.account,a);debt(a,{FromAccount:p.account})}
+    debt(a,b===ME?{ToAccount:account(p.account)}:{FromAccount:account(p.account)});
   }else if(p.type==='HOLD'){
     need(b===ME,'Held money is always held by Me');
     const s=(p.splits||[]).filter(x=>Number(x.amount));
     need(s.length,'Enter at least one split amount');
     s.map(x=>({ToAccount:account(x.account),a:amount(x.amount)})).forEach(x=>debt(x.a,{ToAccount:x.ToAccount}));
   }else need(false,'Unknown type');
+  checkBalances();
 }
 
 const $=s=>document.querySelector(s);
@@ -132,30 +198,39 @@ const today=()=>new Date(Date.now()-new Date().getTimezoneOffset()*6e4).toISOStr
 let url=store.get('fl_url')||'',key=store.get('fl_key')||'',D={tx:[],parties:[],accounts:[]},filter='All',pairSel='';
 
 function demo(){
-  try{const s=JSON.parse(store.get('fl_demo'));if(s)return s}catch(e){}
-  const d={tx:[],parties:['Me','Father','Sister','Mom'].map(name=>({name})),
-    accounts:[['My Demat Holding','Demat'],["Mom's Bank Account",'Bank'],['My Bank','Bank'],['Cash in Hand','Cash'],["Sister's Physical Gold",'Gold'],["Mom's Digital Gold",'Gold'],['Expense / Fees','Expense']].map(a=>({name:a[0],category:a[1],open:0}))};
+  try{const s=JSON.parse(store.get('fl_demo'));if(s){s.accounts.forEach(x=>x.owner=x.owner||'');return s}}catch(e){}
+  const d={tx:[],accounts:[],parties:['Me','Father','Sister','Mom'].map(name=>({name,relation:''}))};
+  [['SBI','Bank','Me'],['IndusInd','Bank','Me'],['Bank','Bank','Mom'],['Demat','Demat','Me'],['Cash in Hand','Cash','']]
+    .forEach(([name,category,owner])=>apply(d,'addAccount',{name,category,owner},uid));
   const add=p=>apply(d,'addTransaction',Object.assign({date:today()},p),uid);
-  add({type:'BORROW',borrower:'Me',lender:'Father',account:'My Bank',amount:10000,purpose:'Tuition'});
-  add({type:'HOLD',borrower:'Me',lender:'Sister',splits:[{account:'My Demat Holding',amount:11000},{account:"Mom's Bank Account",amount:4000}],purpose:'Held for Sister'});
+  add({type:'BORROW',borrower:'Me',lender:'Father',account:'SBI (Me)',amount:10000,purpose:'Tuition'});
+  add({type:'HOLD',borrower:'Me',lender:'Sister',splits:[{account:'Demat (Me)',amount:11000},{account:'Bank (Mom)',amount:4000}],purpose:'Held for Sister'});
   add({type:'THIRD_PARTY',borrower:'Father',lender:'Sister',amount:12000,purpose:'College fees'});
   return d;
 }
-async function call(action,p){
-  if(!url){
-    const d=D.tx.length||D.accounts.length?JSON.parse(JSON.stringify(D)):demo();
-    if(action!=='getDashboard')apply(d,action,p,uid);
-    store.set('fl_demo',JSON.stringify(d));
-    return Object.assign(d,calc(d));
-  }
-  const res=action==='getDashboard'
-    ?await fetch(url+'?action=getDashboard&key='+encodeURIComponent(key))
-    :await fetch(url,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify(Object.assign({action,key},p))});
+async function post(action,p){
+  const res=await fetch(url,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify(Object.assign({action,key},p))});
   const j=await res.json();
   if(!j.ok)throw new Error(j.error);
   return j;
 }
-function toast(m){const e=$('#msg');e.textContent=m;e.style.display='block';clearTimeout(toast.t);toast.t=setTimeout(()=>e.style.display='none',4000)}
+async function call(action,p){
+  if(!url){
+    const d=D.parties.length?JSON.parse(JSON.stringify(D)):demo();
+    if(action!=='getDashboard')apply(d,action,p,uid);
+    const data={tx:d.tx,parties:d.parties,accounts:d.accounts};
+    try{localStorage.setItem('fl_demo',JSON.stringify(data))}catch(e){throw new Error('Phone storage is full. Connect the Google Sheet to keep photos.')}
+    return Object.assign(d,calc(d));
+  }
+  let j;
+  if(action==='getDashboard'){
+    j=await(await fetch(url+'?action=getDashboard&key='+encodeURIComponent(key))).json();
+    if(!j.ok)throw new Error(j.error);
+  }else j=await post(action,p);
+  if(j.v!==2)throw new Error('Update Code.gs and deploy a new version first');
+  return j;
+}
+function toast(m){const e=$('#msg');($('#dlg').open?$('#dlg'):document.body).appendChild(e);e.textContent=m;e.style.display='block';clearTimeout(toast.t);toast.t=setTimeout(()=>e.style.display='none',4000)}
 
 function render(){
   const {balances:b={},owes=[]}=D;
@@ -168,61 +243,187 @@ function render(){
   const q=$('#q').value.toLowerCase();
   $('#list').innerHTML=D.tx.slice().reverse().filter(t=>(filter==='All'||t.Status===filter)&&(!pairSel||t.Borrower+'|'+t.Lender===pairSel)&&Object.values(t).join(' ').toLowerCase().includes(q)).map(t=>{
     const title=t.Type==='TRANSFER'?`${t.FromAccount} → ${t.ToAccount}`:`${t.Borrower} → ${t.Lender}`;
-    return `<article class="card"><div class="row"><div class="grow"><b>${esc(title)}</b><small>${esc(t.Type.replace('_',' '))}, ${esc(t.Date)}. ${esc(t.Purpose)}</small><small>${esc(t.Type==='TRANSFER'?'':t.ToAccount||t.FromAccount)}</small></div><div><b>${money(Number(t.Amount))}</b><br><span class="badge ${esc(t.Status)}">${esc(t.Status)}</span></div></div>${Number(t.RemainingAmount)>0?`<div class="row"><small class="grow">Remaining ${money(Number(t.RemainingAmount))}</small><button data-pay="${esc(t.TxID)}">Payback</button></div>`:''}</article>`}).join('')||'<div class="card">No matching entries.</div>';
+    return `<article class="card"><div class="row"><div class="grow"><b>${esc(title)}</b><small>${esc(t.Type.replace('_',' '))}, ${esc(t.Date)}. ${esc(t.Purpose)}</small><small>${esc(t.Type==='TRANSFER'?'':t.ToAccount||t.FromAccount)}</small><small>${esc(t.Description)}</small></div><div><b>${money(Number(t.Amount))}</b><br><span class="badge ${esc(t.Status)}">${esc(t.Status)}</span></div></div>${Number(t.RemainingAmount)>0?`<div class="row"><small class="grow">Remaining ${money(Number(t.RemainingAmount))}</small><button data-pay="${esc(t.TxID)}">Payback</button></div>`:''}<div class="acts">${t.Image?`<button data-img="${esc(t.TxID)}">📷 Photo</button>`:''}<button data-edit="${esc(t.TxID)}">Edit</button><button class="del" data-deltx="${esc(t.TxID)}">Delete</button></div></article>`}).join('')||'<div class="card">No matching entries.</div>';
 }
 
-const opts=(list,sel)=>list.map(x=>`<option ${x.name===sel?'selected':''}>${esc(x.name)}</option>`).join('');
-const sel=(n,label,list,v)=>`<label>${label}<select name="${n}">${opts(list,v)}</select></label>`;
+const opt=(value,label,chosen)=>`<option value="${esc(value)}" ${value===chosen?'selected':''}>${esc(label)}</option>`;
+const sel=(n,label,list,v)=>`<label>${label}<select name="${n}">${list.map(x=>opt(x.name,x.name,v)).join('')}</select></label>`;
 const inp=(n,label,type,v,extra='')=>`<label>${label}<input name="${n}" type="${type}" value="${esc(v)}" ${extra}></label>`;
 const amt=v=>inp('amount','Amount (₹)','number',v,'min="0.01" step="0.01" required inputmode="decimal"');
-let submit;
-function open(title,body,fn){
-  submit=fn;
-  $('#form').innerHTML=`<h2 style="margin:0">${title}</h2>${body}<div class="actions"><button type="button" data-close>Cancel</button><button class="pri">Save</button></div>`;
-  $('#dlg').showModal();
+const extras=(t={})=>`<label>Description<textarea name="description" maxlength="2000">${esc(t.Description||'')}</textarea></label>`+
+  `<label>Choose a saved image<input type="file" accept="image/*" data-photo></label><label>Or take a photo<input type="file" accept="image/*" capture="environment" data-photo></label><div id="preview"></div>`+
+  (t.Image?'<label><input type="checkbox" name="removeImage" style="width:auto"> Remove the current photo</label>':'');
+
+/* Account picker: type → member → account, with "add new" */
+const members=cat=>{const m=D.parties.map(x=>x.name);if(D.accounts.some(a=>a.category===cat&&!a.owner))m.push('');return m};
+function picker(name,cat='Bank',owner=ME,chosen=''){
+  const found=D.accounts.find(a=>a.name===chosen);
+  if(found){cat=found.category;owner=found.owner}
+  if(!members(cat).includes(owner))owner=ME;
+  const list=D.accounts.filter(a=>a.category===cat&&a.owner===owner);
+  return `<select data-cat aria-label="Account type">${CATS.map(c=>opt(c,c,cat)).join('')}</select>`+
+    `<select data-owner aria-label="Member">${members(cat).map(m=>opt(m,m===ME?'Mine':m||'Shared / not set',owner)).join('')}</select>`+
+    `<select name="${name}" data-acc aria-label="Account">${list.map(a=>opt(a.name,a.name,chosen)).join('')||opt('','No account yet',chosen)}${opt('+','+ Add new account…',chosen)}</select>`+
+    `<div class="add" ${list.length?'hidden':''}><input data-new placeholder="e.g. SBI, IndusInd" maxlength="60" aria-label="New account name"><button type="button" data-quick>Add</button></div>`;
 }
+const box=(label,name,cat,owner,chosen)=>`<fieldset data-box="${name}"><legend>${label}</legend>${picker(name,cat,owner,chosen)}</fieldset>`;
+
+let submit,photo;
+function open(title,body,fn,ok='Save'){
+  submit=fn;photo=undefined;
+  $('#form').innerHTML=`<h2 style="margin:0">${title}</h2>${body}<div class="actions"><button type="button" data-close>${fn?'Cancel':'Close'}</button>${fn?`<button class="pri">${ok}</button>`:''}</div>`;
+  if(!$('#dlg').open)$('#dlg').showModal();
+}
+const withPhoto=p=>{
+  if(photo)p.image=photo;else if(p.removeImage)p.image='';
+  delete p.removeImage;return p;
+};
 function entry(type){
-  const P=D.parties,A=D.accounts,others=P.filter(x=>x.name!==ME),tail=inp('date','Date','date',today(),'required')+inp('purpose','Purpose','text','');
-  const send=p=>['addTransaction',Object.assign({type},p)];
-  if(type==='BORROW')open('Borrow',sel('borrower','Borrower',P,ME)+sel('lender','Lender',P,others[0].name)+sel('account','My account (money in if I borrow, out if I lend)',A,'My Bank')+amt('')+tail,send);
-  if(type==='THIRD_PARTY')open('3rd party borrow',sel('borrower','Borrower',others,others[0].name)+sel('lender','Lender',others,others[1]&&others[1].name)+amt('')+tail,send);
-  if(type==='TRANSFER')open('Transfer',sel('from','From',A,'My Demat Holding')+sel('to','To',A,'My Bank')+amt('')+tail,send);
-  if(type==='HOLD')open('Hold & split',sel('lender','Money belongs to',others,'Sister')+'<label>Enter an amount against each account used</label>'+A.map((a,i)=>inp('s'+i,esc(a.name),'number','','min="0" step="0.01" inputmode="decimal"')).join('')+tail,
-    p=>send(Object.assign(p,{borrower:ME,splits:A.map((a,i)=>({account:a.name,amount:p['s'+i]}))})));
+  const P=D.parties,others=P.filter(x=>x.name!==ME),tail=inp('date','Date','date',today(),'required')+inp('purpose','Purpose','text','')+extras();
+  const send=p=>['addTransaction',withPhoto(Object.assign({type},p))];
+  if(type==='BORROW')open('Borrow',sel('borrower','Borrower',P,ME)+sel('lender','Lender',P,others[0]&&others[0].name)+box('My account (money in if I borrow, out if I lend)','account')+amt('')+tail,send);
+  if(type==='THIRD_PARTY')open('3rd party borrow',sel('borrower','Borrower',others,others[0]&&others[0].name)+sel('lender','Lender',others,others[1]&&others[1].name)+amt('')+tail,send);
+  if(type==='TRANSFER')open('Transfer',box('From','from','Demat')+box('To','to','Bank')+amt('')+tail,send);
+  if(type==='HOLD'){
+    let n=1;
+    const row=i=>`<fieldset data-box="a${i}"><legend>Part ${i+1}</legend>${picker('a'+i)}<input name="s${i}" type="number" min="0" step="0.01" inputmode="decimal" placeholder="Amount (₹)" aria-label="Amount"></fieldset>`;
+    open('Hold & split',sel('lender','Money belongs to',others,'Sister')+`<div id="rows">${row(0)}</div><button type="button" data-row style="margin-top:8px">+ Another account</button>`+tail,p=>{
+      const splits=[];
+      for(let i=0;i<n;i++){splits.push({account:p['a'+i],amount:p['s'+i]});delete p['a'+i];delete p['s'+i]}
+      return send(Object.assign(p,{borrower:ME,splits}));
+    });
+    $('[data-row]').onclick=()=>$('#rows').insertAdjacentHTML('beforeend',row(n++));
+  }
 }
 function payback(id){
   const t=D.tx.find(x=>x.TxID===id),mine=t.Borrower===ME||t.Lender===ME;
-  open(`Payback: ${esc(t.Borrower)} → ${esc(t.Lender)}`,amt(t.RemainingAmount)+(mine?sel('account',t.Borrower===ME?'Pay from':'Receive into',D.accounts,t.ToAccount||t.FromAccount):'')+inp('date','Date','date',today())+inp('purpose','Note','text','Payback'),p=>['recordPayback',Object.assign({txId:id},p)]);
+  open(`Payback: ${esc(t.Borrower)} → ${esc(t.Lender)}`,amt(t.RemainingAmount)+(mine?box(t.Borrower===ME?'Pay from':'Receive into','account','Bank',ME,t.ToAccount||t.FromAccount):'')+inp('date','Date','date',today())+inp('purpose','Note','text','Payback')+extras(),p=>['recordPayback',withPhoto(Object.assign({txId:id},p))]);
+}
+function editTx(id){
+  const t=D.tx.find(x=>x.TxID===id);
+  open('Edit entry','<small>To change the person or account, delete this entry and add it again.</small>'+amt(t.Amount)+inp('date','Date','date',String(t.Date).slice(0,10),'required')+inp('purpose','Purpose','text',t.Purpose)+extras(t),
+    p=>['editTransaction',withPhoto(Object.assign({txId:id},p))]);
+}
+const confirmDelete=(what,action,p)=>open('Delete?',`<p style="margin-top:10px">${esc(what)}</p>`,()=>[action,p],'Delete');
+async function showPhoto(id){
+  open('Photo','<div id="preview">Loading…</div>');
+  try{
+    const src=url?(await post('getImage',{txId:id})).image:D.tx.find(x=>x.TxID===id).Image;
+    $('#preview').innerHTML=`<img alt="Attached photo" src="${esc(src)}">`;
+  }catch(err){$('#preview').textContent=err.message}
+}
+
+/* Manage screens */
+let view=null,who='All';
+function manage(){
+  if(view==='People'){
+    open('Members',D.parties.map(x=>`<div class="card"><b>${esc(x.name)}</b><small>${esc(x.relation)}</small>${x.name===ME?'':`<div class="acts"><button type="button" data-editp="${esc(x.name)}">Edit</button><button type="button" class="del" data-delp="${esc(x.name)}">Delete</button></div>`}</div>`).join('')+
+      '<button type="button" data-newp style="margin-top:8px">+ Add member</button>');
+    return;
+  }
+  const list=D.accounts.filter(a=>a.category===view&&(who==='All'||a.owner===who));
+  open(`${view} accounts`,`<label>Member<select id="who">${opt('All','All members',who)}${members(view).map(m=>opt(m,m===ME?'Mine':m||'Shared / not set',who)).join('')}</select></label>`+
+    `<div style="margin-top:10px">${list.map(a=>`<div class="card"><b>${esc(a.name)}</b><small>Balance ${money(D.balances[a.name]||0)}</small><div class="acts"><button type="button" data-edita="${esc(a.name)}">Edit</button><button type="button" class="del" data-dela="${esc(a.name)}">Delete</button></div></div>`).join('')||'<div class="card">No accounts yet.</div>'}</div>`+
+    '<button type="button" data-newa>+ Add account</button>');
+  $('#who').onchange=e=>{who=e.target.value;manage()};
+}
+function accountForm(name){
+  const a=D.accounts.find(x=>x.name===name)||{category:view,owner:who==='All'?ME:who,open:0,name:''};
+  const short=a.owner&&a.name.endsWith(` (${a.owner})`)?a.name.slice(0,-(a.owner.length+3)):a.name;
+  open(name?'Edit account':'Add account',`<label>Member<select name="owner">${opt('','Shared / not set',a.owner)}${D.parties.map(x=>opt(x.name,x.name===ME?'Mine':x.name,a.owner)).join('')}</select></label>`+
+    sel('category','Type',CATS.map(name=>({name})),a.category)+inp('name','Account name (e.g. SBI, IndusInd, Zerodha)','text',short,'required maxlength="60"')+inp('open','Opening balance','number',a.open,'min="0" step="0.01"'),
+    p=>[name?'editAccount':'addAccount',Object.assign({old:name},p)]);
+}
+function personForm(name){
+  const x=D.parties.find(y=>y.name===name)||{name:'',relation:''};
+  open(name?'Edit member':'Add member',inp('name','Name','text',x.name,'required')+inp('relation','Relation','text',x.relation),p=>[name?'editParty':'addParty',Object.assign({old:name},p)]);
 }
 function settings(){
-  open('Settings',inp('url','Apps Script Web App URL (blank for Demo)','url',url)+inp('key','Secret key','password',key)+
-    '<div class="actions"><button type="button" data-f="party">Add person</button><button type="button" data-f="account">Add account</button></div>',p=>{
+  view=null;
+  open('Settings',inp('url','Apps Script Web App URL (blank for Demo)','url',url)+inp('key','Secret key','password',key),p=>{
     url=p.url.trim();key=p.key;store.set('fl_url',url);store.set('fl_key',key);D={tx:[],parties:[],accounts:[]};return ['getDashboard',{}];
   });
 }
+
+/* shrink photos before saving */
+function shrink(file){
+  return new Promise((done,fail)=>{
+    const img=new Image(),src=URL.createObjectURL(file);
+    img.onload=()=>{
+      const k=Math.min(1,(url?1400:700)/Math.max(img.width,img.height)),c=document.createElement('canvas');
+      c.width=Math.round(img.width*k);c.height=Math.round(img.height*k);
+      c.getContext('2d').drawImage(img,0,0,c.width,c.height);
+      URL.revokeObjectURL(src);done(c.toDataURL('image/jpeg',0.75));
+    };
+    img.onerror=()=>fail(new Error('Could not read that image'));
+    img.src=src;
+  });
+}
+$('#form').addEventListener('change',async e=>{
+  const el=e.target;
+  if('photo' in el.dataset&&el.files[0]){
+    const save=$('#form .pri');save.disabled=true;
+    try{photo=await shrink(el.files[0]);$('#preview').innerHTML=`<img alt="Selected photo" src="${photo}">`}catch(err){toast(err.message)}
+    save.disabled=false;return;
+  }
+  const f=el.closest('[data-box]');if(!f)return;
+  if('acc' in el.dataset){f.querySelector('.add').hidden=el.value!=='+';return}
+  if('cat' in el.dataset||'owner' in el.dataset){
+    const cat=f.querySelector('[data-cat]').value,owner=f.querySelector('[data-owner]').value,amount=f.querySelector('input[type=number]');
+    const legend=f.querySelector('legend').outerHTML;
+    f.innerHTML=legend+picker(f.dataset.box,cat,owner);
+    if(amount)f.append(amount);
+  }
+});
+async function quickAdd(btn){
+  const f=btn.closest('[data-box]'),cat=f.querySelector('[data-cat]').value,owner=f.querySelector('[data-owner]').value,name=f.querySelector('[data-new]').value.trim();
+  btn.disabled=true;
+  try{
+    D=await call('addAccount',{name,category:cat,owner,open:0});render();
+    const amount=f.querySelector('input[type=number]'),legend=f.querySelector('legend').outerHTML;
+    f.innerHTML=legend+picker(f.dataset.box,cat,owner,owner?`${name} (${owner})`:name);
+    if(amount)f.append(amount);
+    toast('Account added');
+  }catch(err){toast(err.message);btn.disabled=false}
+}
+
 document.addEventListener('click',e=>{
   const b=e.target.closest('button');if(!b)return;
-  const x=b.dataset;
+  const x=b.dataset,ready=D.parties.length;
   if(b.id==='gear')settings();
-  if('close' in x)$('#dlg').close();
-  if(x.f){
-    if(x.f!=='party'&&x.f!=='account'){D.parties.length?entry(x.f):toast('Ledger not loaded. Check Settings.')}
-    else{$('#dlg').close();x.f==='party'
-      ?open('Add person',inp('name','Name','text','','required')+inp('relation','Relation','text',''),p=>['addParty',p])
-      :open('Add account',inp('name','Account name','text','','required')+sel('category','Category',['Cash','Bank','Demat','Gold','Expense'].map(name=>({name})))+inp('open','Opening balance','number','0','min="0" step="0.01"'),p=>['addAccount',p])}
+  if('close' in x){
+    // Cancel on a sub-screen goes back to the list
+    if(view&&submit){manage()}else{view=null;$('#dlg').close()}
   }
-  if(x.pay)payback(x.pay);
+  if((x.f||x.m)&&!ready)return toast('Ledger not loaded. Check Settings.');
+  if(x.f){view=null;entry(x.f)}
+  if(x.m){view=x.m;who='All';manage()}
+  if('quick' in x)quickAdd(b);
+  if('newa' in x)accountForm('');
+  if(x.edita)accountForm(x.edita);
+  if(x.dela)confirmDelete(x.dela,'deleteAccount',{name:x.dela});
+  if('newp' in x)personForm('');
+  if(x.editp)personForm(x.editp);
+  if(x.delp)confirmDelete(x.delp,'deleteParty',{name:x.delp});
+  if(x.pay){view=null;payback(x.pay)}
+  if(x.edit){view=null;editTx(x.edit)}
+  if(x.deltx){view=null;confirmDelete('This entry will be removed and balances updated.','deleteTransaction',{txId:x.deltx})}
+  if(x.img){view=null;showPhoto(x.img)}
   if(x.chip){filter=x.chip;render()}
   if(x.pair){pairSel=pairSel===x.pair?'':x.pair;render()}
 });
+$('#dlg').addEventListener('cancel',()=>view=null);
 $('#q').oninput=render;
 $('#form').onsubmit=async e=>{
   e.preventDefault();
-  const btn=e.target.querySelector('.pri');btn.disabled=true;
+  const btn=e.target.querySelector('.pri');
+  if(!submit||!btn||btn.disabled)return;
+  const label=btn.textContent;btn.disabled=true;btn.textContent='Working…';
   try{
-    const [action,p]=submit(Object.fromEntries(new FormData(e.target)));
-    D=await call(action,p);$('#dlg').close();render();toast('Saved');
-  }catch(err){toast(err.message);btn.disabled=false}
+    const [action,p]=submit(Object.fromEntries([...new FormData(e.target)].filter(([,v])=>typeof v==='string')));
+    D=await call(action,p);pairSel='';render();toast('Saved');
+    if(view)manage();else $('#dlg').close();
+  }catch(err){toast(err.message);btn.disabled=false;btn.textContent=label}
 };
 call('getDashboard').then(d=>{D=d;render()}).catch(e=>{render();toast('Could not load: '+e.message)});
 </script></body></html>

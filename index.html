@@ -1,0 +1,228 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Akash FamLedger</title>
+<meta name="theme-color" content="#0B1F3A">
+<link rel="manifest" href="manifest.json"><link rel="apple-touch-icon" href="famledger-192.png"><link rel="icon" href="famledger-192.png">
+<meta name="apple-mobile-web-app-title" content="Akash FamLedger">
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@500;700;800&display=swap" rel="stylesheet">
+<style>
+:root{--navy:#0B1F3A;--navy2:#153156;--em:#059669;--tint:#ECFDF5;--line:#E2E8F0;--ink:#0F172A;--mute:#64748B}
+*{box-sizing:border-box;margin:0}
+body{background:#F4F7FB;color:var(--ink);font:500 14px/1.45 Manrope,system-ui,sans-serif;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+main{max-width:480px;margin:auto;padding:14px}
+header,.row{display:flex;align-items:center;gap:10px}
+header h1{font-size:21px;color:var(--navy);flex:1}h1 span{color:var(--em)}
+h2{font-size:15px;margin:20px 0 8px}
+button,input,select{font:inherit;border-radius:10px;border:1px solid var(--line);padding:9px 11px;background:#fff;color:var(--ink)}
+button{cursor:pointer;font-weight:700}:focus-visible{outline:2px solid #10B981}button:disabled{opacity:.5}
+.pri{background:var(--navy);color:#fff;border-color:var(--navy)}
+.pill,.badge{font-size:11px;font-weight:800;border-radius:99px;padding:3px 9px;background:#FFFBEB;color:#D97706}
+.pill.live,.Paid,.Done{background:var(--tint);color:var(--em)}.Unpaid{background:#FEF2F2;color:#DC2626}
+.hero{margin-top:12px;border-radius:18px;padding:20px;color:#fff;background:linear-gradient(135deg,#0B1F3A 0%,#0E3D4B 55%,#059669 100%);display:flex;justify-content:space-between;gap:10px}
+.hero b{display:block;font-size:25px;font-weight:800}
+.card{background:#fff;border:1px solid var(--line);border-radius:14px;padding:12px;margin-bottom:8px}
+.pair{width:100%;text-align:left}.pair.on{border-color:var(--em);background:var(--tint)}
+.av{width:34px;height:34px;border-radius:50%;background:var(--navy);color:#fff;display:grid;place-items:center;flex:none}
+.grow{flex:1;min-width:0;overflow-wrap:anywhere}small{color:var(--mute);display:block}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}.grid .card{margin:0;overflow-wrap:anywhere}
+.ico{display:inline-block;background:var(--tint);color:var(--em);border-radius:8px;padding:2px 8px;font-weight:800}
+.quick{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:14px}.quick button{background:var(--navy2);color:#fff;font-size:12px;padding:11px 2px}
+.quick .hl{background:var(--em)}
+.chips{display:flex;gap:6px;margin:8px 0}.chips .on{background:var(--navy);color:#fff}
+#q,dialog input,dialog select{width:100%}
+dialog{width:min(440px,94vw);border:1px solid var(--line);border-radius:18px;padding:18px}dialog::backdrop{background:#0B1F3A99}
+label{display:block;margin-top:10px;color:var(--mute)}.actions{display:flex;gap:8px;margin-top:16px}.actions button{flex:1}
+#msg{position:fixed;left:14px;right:14px;bottom:18px;background:var(--navy);color:#fff;padding:12px;border-radius:12px;display:none;z-index:9}
+</style></head><body><main>
+<header><h1>Akash Fam<span>Ledger</span></h1><em id="mode" class="pill"></em><button id="gear" aria-label="Settings">⚙</button></header>
+<section class="hero"><div>Total held funds<b id="held"></b></div><div>Net I owe<b id="net"></b></div></section>
+<nav class="quick"><button data-f="BORROW">Borrow</button><button data-f="HOLD" class="hl">Hold &amp; Split</button><button data-f="THIRD_PARTY">3rd Party</button><button data-f="TRANSFER">Transfer</button></nav>
+<h2>Who owes whom</h2><div id="owes"></div>
+<h2>Where funds are parked</h2><div id="parked" class="grid"></div>
+<h2>Recent activity and ledger</h2><input id="q" type="search" placeholder="Search name, purpose or account" aria-label="Search">
+<div class="chips" id="chips"></div><div id="list"></div>
+</main>
+<dialog id="dlg"><form id="form"></form></dialog><div id="msg" role="status"></div>
+<script>
+/* ---- Ledger rules (identical in Code.gs and index.html) ---- */
+const ME='Me';
+const r2=n=>Math.round(Number(n)*100)/100;
+function calc(d){
+  const bal={},pair={};
+  d.accounts.forEach(a=>bal[a.name]=Number(a.open)||0);
+  d.tx.forEach(t=>{
+    const amt=Number(t.Amount);
+    if(t.FromAccount) bal[t.FromAccount]=r2((bal[t.FromAccount]||0)-amt);
+    if(t.ToAccount) bal[t.ToAccount]=r2((bal[t.ToAccount]||0)+amt);
+    if(Number(t.RemainingAmount)>0){
+      const k=t.Borrower+'|'+t.Lender;
+      pair[k]=r2((pair[k]||0)+Number(t.RemainingAmount));
+    }
+  });
+  return {balances:bal,owes:Object.keys(pair).map(k=>({borrower:k.split('|')[0],lender:k.split('|')[1],amount:pair[k]}))};
+}
+function apply(d,action,p,uid){
+  const need=(c,m)=>{if(!c)throw new Error(m)};
+  const text=v=>String(v||'').trim().slice(0,100).replace(/^[=+\-@]/,"'$&");
+  if(action==='addParty'){
+    const n=text(p.name);
+    need(n&&n.indexOf('|')<0,'Enter a valid name');
+    need(!d.parties.some(x=>x.name.toLowerCase()===n.toLowerCase()),'That person already exists');
+    d.parties.push({name:n,relation:text(p.relation)});return;
+  }
+  if(action==='addAccount'){
+    const n=text(p.name),open=r2(p.open||0);
+    need(n,'Enter an account name');
+    need(!d.accounts.some(x=>x.name.toLowerCase()===n.toLowerCase()),'That account already exists');
+    need(['Cash','Bank','Demat','Gold','Expense'].indexOf(p.category)>=0&&open>=0,'Check category and opening balance');
+    d.accounts.push({name:n,category:p.category,open:open});return;
+  }
+  const date=/^\d{4}-\d\d-\d\d$/.test(p.date)?p.date:new Date().toISOString().slice(0,10);
+  const person=n=>{need(d.parties.some(x=>x.name===n),'Choose a person');return n};
+  const account=n=>{need(d.accounts.some(x=>x.name===n),'Choose an account');return n};
+  const amount=v=>{const a=r2(v);need(a>0&&isFinite(a),'Amount must be more than 0');return a};
+  const spend=(n,a)=>{account(n);need(calc(d).balances[n]>=a,n+' does not have enough balance')};
+  const add=o=>d.tx.push(Object.assign({TxID:uid(),Timestamp:new Date().toISOString(),Date:date,Type:'',Borrower:'',Lender:'',
+    FromAccount:'',ToAccount:'',Amount:0,RemainingAmount:0,LinkedTxID:'',Purpose:text(p.purpose),Status:'Unpaid'},o));
+  if(action==='recordPayback'){
+    const t=d.tx.find(x=>x.TxID===p.txId);
+    need(t&&Number(t.RemainingAmount)>0,'This entry is already settled');
+    const a=amount(p.amount);
+    need(a<=Number(t.RemainingAmount),'Payback is more than the remaining balance');
+    const o={Type:'PAYBACK',Borrower:t.Borrower,Lender:t.Lender,Amount:a,LinkedTxID:t.TxID,Status:'Done'};
+    if(t.Borrower===ME){spend(p.account,a);o.FromAccount=p.account}
+    else if(t.Lender===ME)o.ToAccount=account(p.account);
+    add(o);
+    t.RemainingAmount=r2(t.RemainingAmount-a);
+    t.Status=t.RemainingAmount>0?'Partial':'Paid';return;
+  }
+  need(action==='addTransaction','Unknown action');
+  if(p.type==='TRANSFER'){
+    const a=amount(p.amount);
+    need(p.from!==p.to,'Choose two different accounts');
+    spend(p.from,a);
+    add({Type:'TRANSFER',FromAccount:p.from,ToAccount:account(p.to),Amount:a,Status:'Done'});return;
+  }
+  const b=person(p.borrower),l=person(p.lender);
+  need(b!==l,'Borrower and lender must be different');
+  const debt=(a,extra)=>add(Object.assign({Type:p.type,Borrower:b,Lender:l,Amount:a,RemainingAmount:a},extra));
+  if(p.type==='THIRD_PARTY'){
+    need(b!==ME&&l!==ME,'3rd party is between other members. Use Borrow for your own');
+    debt(amount(p.amount));
+  }else if(p.type==='BORROW'){
+    need(b===ME||l===ME,'One side must be Me');
+    const a=amount(p.amount);
+    if(b===ME)debt(a,{ToAccount:account(p.account)});
+    else{spend(p.account,a);debt(a,{FromAccount:p.account})}
+  }else if(p.type==='HOLD'){
+    need(b===ME,'Held money is always held by Me');
+    const s=(p.splits||[]).filter(x=>Number(x.amount));
+    need(s.length,'Enter at least one split amount');
+    s.map(x=>({ToAccount:account(x.account),a:amount(x.amount)})).forEach(x=>debt(x.a,{ToAccount:x.ToAccount}));
+  }else need(false,'Unknown type');
+}
+
+const $=s=>document.querySelector(s);
+const store={get:k=>{try{return localStorage.getItem(k)}catch(e){return null}},set:(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}}};
+const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const money=n=>(n<0?'−₹':'₹')+Math.abs(n).toLocaleString('en-IN');
+const uid=()=>'TX'+Math.random().toString(36).slice(2,10);
+const today=()=>new Date(Date.now()-new Date().getTimezoneOffset()*6e4).toISOString().slice(0,10);
+let url=store.get('fl_url')||'',key=store.get('fl_key')||'',D={tx:[],parties:[],accounts:[]},filter='All',pairSel='';
+
+function demo(){
+  try{const s=JSON.parse(store.get('fl_demo'));if(s)return s}catch(e){}
+  const d={tx:[],parties:['Me','Father','Sister','Mom'].map(name=>({name})),
+    accounts:[['My Demat Holding','Demat'],["Mom's Bank Account",'Bank'],['My Bank','Bank'],['Cash in Hand','Cash'],["Sister's Physical Gold",'Gold'],["Mom's Digital Gold",'Gold'],['Expense / Fees','Expense']].map(a=>({name:a[0],category:a[1],open:0}))};
+  const add=p=>apply(d,'addTransaction',Object.assign({date:today()},p),uid);
+  add({type:'BORROW',borrower:'Me',lender:'Father',account:'My Bank',amount:10000,purpose:'Tuition'});
+  add({type:'HOLD',borrower:'Me',lender:'Sister',splits:[{account:'My Demat Holding',amount:11000},{account:"Mom's Bank Account",amount:4000}],purpose:'Held for Sister'});
+  add({type:'THIRD_PARTY',borrower:'Father',lender:'Sister',amount:12000,purpose:'College fees'});
+  return d;
+}
+async function call(action,p){
+  if(!url){
+    const d=D.tx.length||D.accounts.length?JSON.parse(JSON.stringify(D)):demo();
+    if(action!=='getDashboard')apply(d,action,p,uid);
+    store.set('fl_demo',JSON.stringify(d));
+    return Object.assign(d,calc(d));
+  }
+  const res=action==='getDashboard'
+    ?await fetch(url+'?action=getDashboard&key='+encodeURIComponent(key))
+    :await fetch(url,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify(Object.assign({action,key},p))});
+  const j=await res.json();
+  if(!j.ok)throw new Error(j.error);
+  return j;
+}
+function toast(m){const e=$('#msg');e.textContent=m;e.style.display='block';clearTimeout(toast.t);toast.t=setTimeout(()=>e.style.display='none',4000)}
+
+function render(){
+  const {balances:b={},owes=[]}=D;
+  $('#mode').textContent=url?'LIVE':'DEMO';$('#mode').className='pill'+(url?' live':'');
+  $('#held').textContent=money(r2(D.accounts.filter(a=>a.category!=='Expense').reduce((s,a)=>s+(b[a.name]||0),0)));
+  $('#net').textContent=money(r2(owes.reduce((s,o)=>s+(o.borrower===ME?o.amount:o.lender===ME?-o.amount:0),0)));
+  $('#owes').innerHTML=owes.map(o=>{const k=o.borrower+'|'+o.lender;return `<button class="card pair row ${k===pairSel?'on':''}" data-pair="${esc(k)}"><span class="av">${esc(o.borrower[0])}</span><span class="grow">${esc(o.borrower)} → ${esc(o.lender)}</span><span class="av">${esc(o.lender[0])}</span><b>${money(o.amount)}</b></button>`}).join('')||'<div class="card">All settled. Add an entry above.</div>';
+  $('#parked').innerHTML=D.accounts.filter(a=>a.category!=='Expense'||b[a.name]).map(a=>`<div class="card"><span class="ico">${{Demat:'↗',Bank:'🏦',Cash:'₹',Gold:'🪙',Expense:'🧾'}[a.category]||'₹'}</span><small>${esc(a.name)}</small><b>${money(b[a.name]||0)}</b></div>`).join('');
+  $('#chips').innerHTML=['All','Unpaid','Partial','Paid'].map(c=>`<button class="${c===filter?'on':''}" data-chip="${c}">${c}</button>`).join('');
+  const q=$('#q').value.toLowerCase();
+  $('#list').innerHTML=D.tx.slice().reverse().filter(t=>(filter==='All'||t.Status===filter)&&(!pairSel||t.Borrower+'|'+t.Lender===pairSel)&&Object.values(t).join(' ').toLowerCase().includes(q)).map(t=>{
+    const title=t.Type==='TRANSFER'?`${t.FromAccount} → ${t.ToAccount}`:`${t.Borrower} → ${t.Lender}`;
+    return `<article class="card"><div class="row"><div class="grow"><b>${esc(title)}</b><small>${esc(t.Type.replace('_',' '))}, ${esc(t.Date)}. ${esc(t.Purpose)}</small><small>${esc(t.Type==='TRANSFER'?'':t.ToAccount||t.FromAccount)}</small></div><div><b>${money(Number(t.Amount))}</b><br><span class="badge ${esc(t.Status)}">${esc(t.Status)}</span></div></div>${Number(t.RemainingAmount)>0?`<div class="row"><small class="grow">Remaining ${money(Number(t.RemainingAmount))}</small><button data-pay="${esc(t.TxID)}">Payback</button></div>`:''}</article>`}).join('')||'<div class="card">No matching entries.</div>';
+}
+
+const opts=(list,sel)=>list.map(x=>`<option ${x.name===sel?'selected':''}>${esc(x.name)}</option>`).join('');
+const sel=(n,label,list,v)=>`<label>${label}<select name="${n}">${opts(list,v)}</select></label>`;
+const inp=(n,label,type,v,extra='')=>`<label>${label}<input name="${n}" type="${type}" value="${esc(v)}" ${extra}></label>`;
+const amt=v=>inp('amount','Amount (₹)','number',v,'min="0.01" step="0.01" required inputmode="decimal"');
+let submit;
+function open(title,body,fn){
+  submit=fn;
+  $('#form').innerHTML=`<h2 style="margin:0">${title}</h2>${body}<div class="actions"><button type="button" data-close>Cancel</button><button class="pri">Save</button></div>`;
+  $('#dlg').showModal();
+}
+function entry(type){
+  const P=D.parties,A=D.accounts,others=P.filter(x=>x.name!==ME),tail=inp('date','Date','date',today(),'required')+inp('purpose','Purpose','text','');
+  const send=p=>['addTransaction',Object.assign({type},p)];
+  if(type==='BORROW')open('Borrow',sel('borrower','Borrower',P,ME)+sel('lender','Lender',P,others[0].name)+sel('account','My account (money in if I borrow, out if I lend)',A,'My Bank')+amt('')+tail,send);
+  if(type==='THIRD_PARTY')open('3rd party borrow',sel('borrower','Borrower',others,others[0].name)+sel('lender','Lender',others,others[1]&&others[1].name)+amt('')+tail,send);
+  if(type==='TRANSFER')open('Transfer',sel('from','From',A,'My Demat Holding')+sel('to','To',A,'My Bank')+amt('')+tail,send);
+  if(type==='HOLD')open('Hold & split',sel('lender','Money belongs to',others,'Sister')+'<label>Enter an amount against each account used</label>'+A.map((a,i)=>inp('s'+i,esc(a.name),'number','','min="0" step="0.01" inputmode="decimal"')).join('')+tail,
+    p=>send(Object.assign(p,{borrower:ME,splits:A.map((a,i)=>({account:a.name,amount:p['s'+i]}))})));
+}
+function payback(id){
+  const t=D.tx.find(x=>x.TxID===id),mine=t.Borrower===ME||t.Lender===ME;
+  open(`Payback: ${esc(t.Borrower)} → ${esc(t.Lender)}`,amt(t.RemainingAmount)+(mine?sel('account',t.Borrower===ME?'Pay from':'Receive into',D.accounts,t.ToAccount||t.FromAccount):'')+inp('date','Date','date',today())+inp('purpose','Note','text','Payback'),p=>['recordPayback',Object.assign({txId:id},p)]);
+}
+function settings(){
+  open('Settings',inp('url','Apps Script Web App URL (blank for Demo)','url',url)+inp('key','Secret key','password',key)+
+    '<div class="actions"><button type="button" data-f="party">Add person</button><button type="button" data-f="account">Add account</button></div>',p=>{
+    url=p.url.trim();key=p.key;store.set('fl_url',url);store.set('fl_key',key);D={tx:[],parties:[],accounts:[]};return ['getDashboard',{}];
+  });
+}
+document.addEventListener('click',e=>{
+  const b=e.target.closest('button');if(!b)return;
+  const x=b.dataset;
+  if(b.id==='gear')settings();
+  if('close' in x)$('#dlg').close();
+  if(x.f){
+    if(x.f!=='party'&&x.f!=='account'){D.parties.length?entry(x.f):toast('Ledger not loaded. Check Settings.')}
+    else{$('#dlg').close();x.f==='party'
+      ?open('Add person',inp('name','Name','text','','required')+inp('relation','Relation','text',''),p=>['addParty',p])
+      :open('Add account',inp('name','Account name','text','','required')+sel('category','Category',['Cash','Bank','Demat','Gold','Expense'].map(name=>({name})))+inp('open','Opening balance','number','0','min="0" step="0.01"'),p=>['addAccount',p])}
+  }
+  if(x.pay)payback(x.pay);
+  if(x.chip){filter=x.chip;render()}
+  if(x.pair){pairSel=pairSel===x.pair?'':x.pair;render()}
+});
+$('#q').oninput=render;
+$('#form').onsubmit=async e=>{
+  e.preventDefault();
+  const btn=e.target.querySelector('.pri');btn.disabled=true;
+  try{
+    const [action,p]=submit(Object.fromEntries(new FormData(e.target)));
+    D=await call(action,p);$('#dlg').close();render();toast('Saved');
+  }catch(err){toast(err.message);btn.disabled=false}
+};
+call('getDashboard').then(d=>{D=d;render()}).catch(e=>{render();toast('Could not load: '+e.message)});
+</script></body></html>

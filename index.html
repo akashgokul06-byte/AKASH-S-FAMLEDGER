@@ -330,8 +330,8 @@ function entry(type){
 }
 function payback(id){
   const t=D.tx.find(x=>x.TxID===id),mine=t.Borrower===ME||t.Lender===ME;
-  const from=t.Borrower===ME?'Pay from':t.Lender===ME?'Receive into':'Paid from';
-  const owner=mine?ME:t.Borrower;
+  const from=t.Borrower===ME?'Pay from':t.Lender===ME?'Receive into':"Received into (lender's bank or cash)";
+  const owner=mine?ME:t.Lender;
   const chosen=mine?(parts(t)[0]||{}).a||t.ToAccount||t.FromAccount:'';
   open(`Payback: ${esc(t.Borrower)} → ${esc(t.Lender)}`,`<small>Remaining ${money(Number(t.RemainingAmount))}</small>`+payments(from,owner,chosen,t.RemainingAmount)+inp('date','Date','date',today())+inp('purpose','Note','text','Payback')+extras(),p=>['recordPayback',withPhoto(Object.assign({txId:id},readParts(p)))]);
   showTotal();

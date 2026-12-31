@@ -184,13 +184,26 @@ function apply(d,action,p,uid){
     add({Type:'TRANSFER',FromAccount:account(p.from),ToAccount:account(p.to),Amount:a,Status:'Done'});
     checkBalances();return;
   }
+  if(p.type==='THIRD_PARTY'){
+    // one form, any number of lenders: each lender gets their own balance
+    const b=person(p.borrower),groups={};
+    (p.parts||[]).filter(x=>Number(x.amount)).forEach(x=>{
+      const l=person(x.lender||p.lender);
+      need(b!==ME&&l!==ME,'3rd party is between other members. Use Borrow for your own');
+      need(b!==l,'Borrower and lender must be different');
+      (groups[l]=groups[l]||[]).push({a:account(x.account),m:amount(x.amount),d:''});
+    });
+    need(Object.keys(groups).length,'Enter at least one payment amount');
+    Object.keys(groups).forEach(l=>{
+      const total=r2(groups[l].reduce((s,x)=>s+x.m,0));
+      add({Type:p.type,Borrower:b,Lender:l,Amount:total,RemainingAmount:total,Splits:JSON.stringify(groups[l])});
+    });
+    return;
+  }
   const b=person(p.borrower),l=person(p.lender);
   need(b!==l,'Borrower and lender must be different');
   const debt=(a,extra)=>add(Object.assign({Type:p.type,Borrower:b,Lender:l,Amount:a,RemainingAmount:a},extra));
-  if(p.type==='THIRD_PARTY'){
-    need(b!==ME&&l!==ME,'3rd party is between other members. Use Borrow for your own');
-    const x=split('');debt(x.total,{Splits:x.Splits});
-  }else if(p.type==='BORROW'){
+  if(p.type==='BORROW'){
     need(b===ME||l===ME,'One side must be Me');
     const x=split(b===ME?'to':'from');debt(x.total,{Splits:x.Splits});
   }else if(p.type==='HOLD'){
@@ -240,7 +253,7 @@ async function call(action,p){
     j=await(await fetch(url+'?action=getDashboard&key='+encodeURIComponent(key))).json();
     if(!j.ok)throw new Error(j.error);
   }else j=await post(action,p);
-  if(j.v!==3)throw new Error('Update Code.gs and deploy a new version first');
+  if(j.v!==4)throw new Error('Update Code.gs and deploy a new version first');
   return j;
 }
 function toast(m){const e=$('#msg');($('#dlg').open?$('#dlg'):document.body).appendChild(e);e.textContent=m;e.style.display='block';clearTimeout(toast.t);toast.t=setTimeout(()=>e.style.display='none',4000)}
@@ -282,12 +295,13 @@ function picker(name,cat='Bank',owner=ME,chosen=''){
 const box=(label,name,cat,owner,chosen)=>`<fieldset data-box="${name}"><legend>${label}</legend>${picker(name,cat,owner,chosen)}</fieldset>`;
 
 /* Payment rows: one entry, any number of accounts */
-let nParts=0;
-const payRow=(owner,cat,chosen,value='')=>{const i=nParts++;return `<fieldset data-box="a${i}"><legend>Payment ${i+1}</legend>${picker('a'+i,cat,owner,chosen)}<input name="s${i}" type="number" min="0" step="0.01" inputmode="decimal" placeholder="Amount (₹)" aria-label="Amount" value="${esc(value)}"></fieldset>`};
-const payments=(label,owner,chosen,value)=>{nParts=0;return `<p style="margin-top:10px">${label}</p><div id="rows">${payRow(owner,owner===ME||chosen?'Bank':'Cash',chosen,value)}</div><button type="button" data-more="${esc(owner)}" style="margin-top:8px">+ Add another payment</button><p><b id="total"></b></p>`};
+let nParts=0,askLender=false;
+const lenderBox=(i,v)=>`<label data-lender>Lender (whose money)<select name="l${i}">${D.parties.filter(x=>x.name!==ME).map(x=>opt(x.name,x.name,v)).join('')}</select></label>`;
+const payRow=(owner,cat,chosen,value='')=>{const i=nParts++;return `<fieldset data-box="a${i}"><legend>Payment ${i+1}</legend>${askLender?lenderBox(i,owner):''}${picker('a'+i,cat,owner,chosen)}<input name="s${i}" type="number" min="0" step="0.01" inputmode="decimal" placeholder="Amount (₹)" aria-label="Amount" value="${esc(value)}"></fieldset>`};
+const payments=(label,owner,chosen,value,lenders=false)=>{nParts=0;askLender=lenders;return `<p style="margin-top:10px">${label}</p><div id="rows">${payRow(owner,owner===ME||chosen?'Bank':'Cash',chosen,value)}</div><button type="button" data-more="${esc(owner)}" style="margin-top:8px">+ Add another payment</button><p><b id="total"></b></p>`};
 const readParts=p=>{
   const list=[];
-  for(let i=0;i<nParts;i++){list.push({account:p['a'+i],amount:p['s'+i]});delete p['a'+i];delete p['s'+i]}
+  for(let i=0;i<nParts;i++){list.push({account:p['a'+i],amount:p['s'+i],lender:p['l'+i]});delete p['l'+i];delete p['a'+i];delete p['s'+i]}
   p.parts=list;return p;
 };
 const showTotal=()=>{const t=$('#total');if(t)t.textContent='Total: '+money(r2([...document.querySelectorAll('#rows input[type=number]')].reduce((s,i)=>s+Number(i.value),0)))};
@@ -311,10 +325,7 @@ function entry(type){
   if(type==='THIRD_PARTY'){
     const lender=(others.find(x=>x.name==='Sister')||others[1]||others[0]||{}).name;
     const borrower=(others.find(x=>x.name!==lender)||{}).name;
-    open('3rd party borrow',sel('borrower','Borrower',others,borrower)+sel('lender','Lender',others,lender)+payments("Paid from (lender's cash, bank etc.)",lender)+tail,paid);
-    $('[name=lender]').onchange=e=>{
-      nParts=0;$('#rows').innerHTML=payRow(e.target.value,'Cash');$('[data-more]').dataset.more=e.target.value;showTotal();
-    };
+    open('3rd party borrow',sel('borrower','Borrower',others,borrower)+payments('Money lent: add one payment for each lender or account',lender,'','',true)+tail,paid);
   }
   if(type==='TRANSFER')open('Transfer',box('From','from','Demat')+box('To','to','Bank')+amt('')+tail,send);
   if(type==='HOLD'){
@@ -404,12 +415,21 @@ $('#form').addEventListener('change',async e=>{
     save.disabled=false;return;
   }
   const f=el.closest('[data-box]');if(!f)return;
+  const kept=f.querySelector('[data-lender]');
+  if(kept&&kept.contains(el)){
+    // choosing a lender points the account at that lender; it can still be changed
+    const cat=f.querySelector('[data-cat]').value,amount=f.querySelector('input[type=number]');
+    const legend=f.querySelector('legend').outerHTML;
+    f.innerHTML=legend+picker(f.dataset.box,cat,el.value);
+    f.querySelector('legend').after(kept);f.append(amount);return;
+  }
   if('acc' in el.dataset){f.querySelector('.add').hidden=el.value!=='+';return}
   if('cat' in el.dataset||'owner' in el.dataset){
     const cat=f.querySelector('[data-cat]').value,owner=f.querySelector('[data-owner]').value,amount=f.querySelector('input[type=number]');
     const legend=f.querySelector('legend').outerHTML;
     f.innerHTML=legend+picker(f.dataset.box,cat,owner);
     if(amount)f.append(amount);
+    if(kept)f.querySelector('legend').after(kept);
   }
 });
 async function quickAdd(btn){
@@ -418,8 +438,10 @@ async function quickAdd(btn){
   try{
     D=await call('addAccount',{name,category:cat,owner,open:0});render();
     const amount=f.querySelector('input[type=number]'),legend=f.querySelector('legend').outerHTML;
+    const kept=f.querySelector('[data-lender]');
     f.innerHTML=legend+picker(f.dataset.box,cat,owner,owner?`${name} (${owner})`:name);
     if(amount)f.append(amount);
+    if(kept)f.querySelector('legend').after(kept);
     toast('Account added');
   }catch(err){toast(err.message);btn.disabled=false}
 }

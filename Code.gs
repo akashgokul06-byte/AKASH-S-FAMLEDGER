@@ -57,7 +57,7 @@ function save_(d){
   write_('Transactions',TX,d.tx.map(t=>TX.map(k=>t[k])));
 }
 function out_(o){return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON)}
-function reply_(d){return out_(Object.assign({ok:true,v:3},d,calc(d)))}
+function reply_(d){return out_(Object.assign({ok:true,v:4},d,calc(d)))}
 
 function handle_(action,p){
   const lock=LockService.getScriptLock();
@@ -233,13 +233,26 @@ function apply(d,action,p,uid){
     add({Type:'TRANSFER',FromAccount:account(p.from),ToAccount:account(p.to),Amount:a,Status:'Done'});
     checkBalances();return;
   }
+  if(p.type==='THIRD_PARTY'){
+    // one form, any number of lenders: each lender gets their own balance
+    const b=person(p.borrower),groups={};
+    (p.parts||[]).filter(x=>Number(x.amount)).forEach(x=>{
+      const l=person(x.lender||p.lender);
+      need(b!==ME&&l!==ME,'3rd party is between other members. Use Borrow for your own');
+      need(b!==l,'Borrower and lender must be different');
+      (groups[l]=groups[l]||[]).push({a:account(x.account),m:amount(x.amount),d:''});
+    });
+    need(Object.keys(groups).length,'Enter at least one payment amount');
+    Object.keys(groups).forEach(l=>{
+      const total=r2(groups[l].reduce((s,x)=>s+x.m,0));
+      add({Type:p.type,Borrower:b,Lender:l,Amount:total,RemainingAmount:total,Splits:JSON.stringify(groups[l])});
+    });
+    return;
+  }
   const b=person(p.borrower),l=person(p.lender);
   need(b!==l,'Borrower and lender must be different');
   const debt=(a,extra)=>add(Object.assign({Type:p.type,Borrower:b,Lender:l,Amount:a,RemainingAmount:a},extra));
-  if(p.type==='THIRD_PARTY'){
-    need(b!==ME&&l!==ME,'3rd party is between other members. Use Borrow for your own');
-    const x=split('');debt(x.total,{Splits:x.Splits});
-  }else if(p.type==='BORROW'){
+  if(p.type==='BORROW'){
     need(b===ME||l===ME,'One side must be Me');
     const x=split(b===ME?'to':'from');debt(x.total,{Splits:x.Splits});
   }else if(p.type==='HOLD'){

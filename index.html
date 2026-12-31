@@ -276,8 +276,8 @@ function picker(name,cat='Bank',owner=ME,chosen=''){
   const list=D.accounts.filter(a=>a.category===cat&&a.owner===owner);
   return `<select data-cat aria-label="Account type">${CATS.map(c=>opt(c,c,cat)).join('')}</select>`+
     `<select data-owner aria-label="Member">${members(cat).map(m=>opt(m,m===ME?'Mine':m||'Shared / not set',owner)).join('')}</select>`+
-    `<select name="${name}" data-acc aria-label="Account">${list.map(a=>opt(a.name,a.name,chosen)).join('')||opt('','No account yet',chosen)}${opt('+','+ Add new account…',chosen)}</select>`+
-    `<div class="add" ${list.length?'hidden':''}><input data-new placeholder="e.g. SBI, IndusInd" maxlength="60" aria-label="New account name"><button type="button" data-quick>Add</button></div>`;
+    `<select name="${name}" data-acc aria-label="Account">${list.map(a=>opt(a.name,a.name,chosen)).join('')||(cat==='Cash'?opt('CASH:'+owner,owner?`Cash (${owner})`:'Cash',chosen):opt('','No account yet',chosen))}${opt('+','+ Add new account…',chosen)}</select>`+
+    `<div class="add" ${list.length||cat==='Cash'?'hidden':''}><input data-new placeholder="e.g. SBI, IndusInd" maxlength="60" aria-label="New account name"><button type="button" data-quick>Add</button></div>`;
 }
 const box=(label,name,cat,owner,chosen)=>`<fieldset data-box="${name}"><legend>${label}</legend>${picker(name,cat,owner,chosen)}</fieldset>`;
 
@@ -452,6 +452,16 @@ document.addEventListener('click',e=>{
 });
 $('#dlg').addEventListener('cancel',()=>view=null);
 $('#q').oninput=render;
+// create the member's cash account the first time it is used
+async function makeCash(p){
+  const rows=[...(p.parts||[]),...(p.splits||[])].filter(x=>Number(x.amount));
+  for(const [o,k] of [...rows.map(x=>[x,'account']),[p,'from'],[p,'to']]){
+    if(!String(o[k]||'').startsWith('CASH:'))continue;
+    const owner=o[k].slice(5),name=owner?`Cash (${owner})`:'Cash';
+    if(!D.accounts.some(a=>a.name===name))D=await call('addAccount',{name:'Cash',category:'Cash',owner,open:0});
+    o[k]=name;
+  }
+}
 $('#form').onsubmit=async e=>{
   e.preventDefault();
   const btn=e.target.querySelector('.pri');
@@ -459,6 +469,7 @@ $('#form').onsubmit=async e=>{
   const label=btn.textContent;btn.disabled=true;btn.textContent='Working…';
   try{
     const [action,p]=submit(Object.fromEntries([...new FormData(e.target)].filter(([,v])=>typeof v==='string')));
+    await makeCash(p);
     D=await call(action,p);pairSel='';render();toast('Saved');
     if(view)manage();else $('#dlg').close();
   }catch(err){toast(err.message);btn.disabled=false;btn.textContent=label}

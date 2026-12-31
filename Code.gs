@@ -1,6 +1,6 @@
 /** Akash FamLedger backend. Run setupSheets() once, then deploy as a Web App. */
 const KEY=''; // Set a long secret here and enter the same in Settings (strongly advised)
-const TX=['TxID','Timestamp','Date','Type','Borrower','Lender','FromAccount','ToAccount','Amount','RemainingAmount','LinkedTxID','Purpose','Status','Description','Image'];
+const TX=['TxID','Timestamp','Date','Type','Borrower','Lender','FromAccount','ToAccount','Amount','RemainingAmount','LinkedTxID','Purpose','Status','Description','Image','Splits'];
 const PARTY=['PartyName','Relation','Active'],ACC=['AccountName','Category','OpeningBalance','Active','Owner'];
 const ACTIONS=['addTransaction','recordPayback','editTransaction','deleteTransaction','addParty','editParty','deleteParty','addAccount','editAccount','deleteAccount','getImage'];
 
@@ -57,7 +57,7 @@ function save_(d){
   write_('Transactions',TX,d.tx.map(t=>TX.map(k=>t[k])));
 }
 function out_(o){return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON)}
-function reply_(d){return out_(Object.assign({ok:true,v:2},d,calc(d)))}
+function reply_(d){return out_(Object.assign({ok:true,v:3},d,calc(d)))}
 
 function handle_(action,p){
   const lock=LockService.getScriptLock();
@@ -103,6 +103,9 @@ function doPost(e){
 const ME='Me';
 const CATS=['Bank','Demat','Cash','Gold','Expense'];
 const r2=n=>Math.round(Number(n)*100)/100;
+// payment parts of one entry: a = account, m = amount, d = 'from', 'to' or '' (record only)
+const parts=t=>{try{return JSON.parse(t.Splits||'[]')}catch(e){return []}};
+const uses=(t,n)=>t.FromAccount===n||t.ToAccount===n||parts(t).some(x=>x.a===n);
 function calc(d){
   const bal={},pair={};
   d.accounts.forEach(a=>bal[a.name]=Number(a.open)||0);
@@ -110,6 +113,7 @@ function calc(d){
     const amt=Number(t.Amount);
     if(t.FromAccount) bal[t.FromAccount]=r2((bal[t.FromAccount]||0)-amt);
     if(t.ToAccount) bal[t.ToAccount]=r2((bal[t.ToAccount]||0)+amt);
+    parts(t).forEach(x=>{if(x.d)bal[x.a]=r2((bal[x.a]||0)+(x.d==='to'?1:-1)*Number(x.m))});
     if(Number(t.RemainingAmount)>0){
       const k=t.Borrower+'|'+t.Lender;
       pair[k]=r2((pair[k]||0)+Number(t.RemainingAmount));
@@ -127,6 +131,12 @@ function apply(d,action,p,uid){
   const before=calc(d).balances;
   // no change may push an account below zero
   const checkBalances=()=>{const now=calc(d).balances;Object.keys(now).forEach(n=>need(now[n]>=0||now[n]>=before[n],n+' does not have enough balance'))};
+  // turns the rows typed in a form into one total and one list of parts
+  const split=dir=>{
+    const list=(p.parts||[]).filter(x=>Number(x.amount)).map(x=>({a:account(x.account),m:amount(x.amount),d:dir}));
+    need(list.length,'Enter at least one payment amount');
+    return {total:r2(list.reduce((s,x)=>s+x.m,0)),Splits:JSON.stringify(list)};
+  };
   const date=v=>/^\d{4}-\d\d-\d\d$/.test(v)?v:new Date().toISOString().slice(0,10);
 
   if(action==='addParty'||action==='editParty'){
@@ -156,13 +166,14 @@ function apply(d,action,p,uid){
     const n=owner?short+' ('+owner+')':short;
     need(!d.accounts.some(x=>x!==old&&same(x.name,n)),'That account already exists');
     if(!old){d.accounts.push({name:n,category:p.category,open:open,active:true,owner:owner});return}
-    d.tx.forEach(t=>{if(t.FromAccount===old.name)t.FromAccount=n;if(t.ToAccount===old.name)t.ToAccount=n});
+    d.tx.forEach(t=>{if(t.FromAccount===old.name)t.FromAccount=n;if(t.ToAccount===old.name)t.ToAccount=n;
+      if(t.Splits)t.Splits=JSON.stringify(parts(t).map(x=>x.a===old.name?Object.assign(x,{a:n}):x))});
     const prior=before[old.name];delete before[old.name];before[n]=prior;
     Object.assign(old,{name:n,category:p.category,open:open,owner:owner});
     checkBalances();return;
   }
   if(action==='deleteAccount'){
-    need(!d.tx.some(t=>t.FromAccount===p.name||t.ToAccount===p.name),'This account has ledger entries. Delete those first');
+    need(!d.tx.some(t=>uses(t,p.name)),'This account has ledger entries. Delete those first');
     d.accounts=d.accounts.filter(x=>x.name!==p.name);return;
   }
   if(action==='deleteTransaction'){
@@ -179,7 +190,13 @@ function apply(d,action,p,uid){
   if(action==='editTransaction'){
     const t=d.tx.find(x=>x.TxID===p.txId);
     need(t,'Entry not found');
-    const a=amount(p.amount),diff=r2(a-Number(t.Amount));
+    const list=parts(t);
+    if(list.length){
+      need(p.parts&&p.parts.length===list.length,'Reload and try again');
+      list.forEach((x,i)=>x.m=amount(p.parts[i].amount));
+      t.Splits=JSON.stringify(list);
+    }
+    const a=list.length?r2(list.reduce((s,x)=>s+x.m,0)):amount(p.amount),diff=r2(a-Number(t.Amount));
     const parent=d.tx.find(x=>x.TxID===t.LinkedTxID);
     if(parent){
       const left=r2(Number(parent.RemainingAmount)-diff);
@@ -198,16 +215,13 @@ function apply(d,action,p,uid){
   }
   const add=o=>d.tx.push(Object.assign({TxID:uid(),Timestamp:new Date().toISOString(),Date:date(p.date),Type:'',Borrower:'',Lender:'',
     FromAccount:'',ToAccount:'',Amount:0,RemainingAmount:0,LinkedTxID:'',Purpose:text(p.purpose),Status:'Unpaid',
-    Description:text(p.description,2000),Image:p.image||''},o));
+    Description:text(p.description,2000),Image:p.image||'',Splits:''},o));
   if(action==='recordPayback'){
     const t=d.tx.find(x=>x.TxID===p.txId);
     need(t&&Number(t.RemainingAmount)>0,'This entry is already settled');
-    const a=amount(p.amount);
+    const paid=split(t.Borrower===ME?'from':t.Lender===ME?'to':''),a=paid.total;
     need(a<=Number(t.RemainingAmount),'Payback is more than the remaining balance');
-    const o={Type:'PAYBACK',Borrower:t.Borrower,Lender:t.Lender,Amount:a,LinkedTxID:t.TxID,Status:'Done'};
-    if(t.Borrower===ME)o.FromAccount=account(p.account);
-    else if(t.Lender===ME)o.ToAccount=account(p.account);
-    add(o);
+    add({Type:'PAYBACK',Borrower:t.Borrower,Lender:t.Lender,Amount:a,LinkedTxID:t.TxID,Status:'Done',Splits:paid.Splits});
     t.RemainingAmount=r2(t.RemainingAmount-a);
     t.Status=t.RemainingAmount>0?'Partial':'Paid';
     checkBalances();return;
@@ -224,11 +238,10 @@ function apply(d,action,p,uid){
   const debt=(a,extra)=>add(Object.assign({Type:p.type,Borrower:b,Lender:l,Amount:a,RemainingAmount:a},extra));
   if(p.type==='THIRD_PARTY'){
     need(b!==ME&&l!==ME,'3rd party is between other members. Use Borrow for your own');
-    debt(amount(p.amount));
+    const x=split('');debt(x.total,{Splits:x.Splits});
   }else if(p.type==='BORROW'){
     need(b===ME||l===ME,'One side must be Me');
-    const a=amount(p.amount);
-    debt(a,b===ME?{ToAccount:account(p.account)}:{FromAccount:account(p.account)});
+    const x=split(b===ME?'to':'from');debt(x.total,{Splits:x.Splits});
   }else if(p.type==='HOLD'){
     need(b===ME,'Held money is always held by Me');
     const s=(p.splits||[]).filter(x=>Number(x.amount));

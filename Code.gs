@@ -57,7 +57,7 @@ function save_(d){
   write_('Transactions',TX,d.tx.map(t=>TX.map(k=>t[k])));
 }
 function out_(o){return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON)}
-function reply_(d){return out_(Object.assign({ok:true,v:4},d,calc(d)))}
+function reply_(d){return out_(Object.assign({ok:true,v:5},d,calc(d)))}
 
 function handle_(action,p){
   const lock=LockService.getScriptLock();
@@ -190,10 +190,13 @@ function apply(d,action,p,uid){
   if(action==='editTransaction'){
     const t=d.tx.find(x=>x.TxID===p.txId);
     need(t,'Entry not found');
-    const list=parts(t);
+    let list=parts(t);
     if(list.length){
       need(p.parts&&p.parts.length===list.length,'Reload and try again');
-      list.forEach((x,i)=>x.m=amount(p.parts[i].amount));
+      // blank or 0 removes that payment from the entry
+      list.forEach((x,i)=>x.m=Number(p.parts[i].amount)?amount(p.parts[i].amount):0);
+      list=list.filter(x=>x.m);
+      need(list.length,'Keep at least one payment, or delete the entry');
       t.Splits=JSON.stringify(list);
     }
     const a=list.length?r2(list.reduce((s,x)=>s+x.m,0)):amount(p.amount),diff=r2(a-Number(t.Amount));
